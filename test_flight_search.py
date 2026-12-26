@@ -1,8 +1,10 @@
 import argparse
+import json
 import unittest
 from contextlib import redirect_stdout
 from datetime import date
-from io import StringIO
+from io import BytesIO, StringIO
+from unittest.mock import patch
 from urllib.parse import unquote_plus
 
 from flight_search import (
@@ -10,10 +12,12 @@ from flight_search import (
     Search,
     build_searches,
     extract_prices,
+    fetch_eur_rates,
     main,
     parse_date_window,
     parse_destinations,
     parse_origins,
+    price_in_eur,
     search_url,
 )
 
@@ -127,6 +131,24 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(
             extract_prices("From € 120 to PLN 450.00, then € 120"),
             ["€ 120", "PLN 450.00"],
+        )
+
+    def test_converts_prices_to_eur_with_live_rate_table(self):
+        rates = {"EUR": 1, "USD": 1.2, "GBP": 0.8, "PLN": 4.0}
+        self.assertEqual(price_in_eur("€ 120.00", rates), 120)
+        self.assertEqual(price_in_eur("$ 120", rates), 100)
+        self.assertEqual(price_in_eur("90 GBP", rates), 112.5)
+        self.assertEqual(price_in_eur("PLN 1.234,50", rates), 308.62)
+
+    def test_fetches_eur_based_rates_online(self):
+        payload = json.dumps(
+            {"result": "success", "base_code": "EUR", "rates": {"EUR": 1, "USD": 1.2}}
+        ).encode()
+        with patch("flight_search.urlopen") as urlopen:
+            urlopen.return_value.__enter__.return_value = BytesIO(payload)
+            self.assertEqual(fetch_eur_rates(), {"EUR": 1, "USD": 1.2})
+        urlopen.assert_called_once_with(
+            "https://open.er-api.com/v6/latest/EUR", timeout=15
         )
 
     def test_dry_run_reports_total_and_estimate_without_browser(self):

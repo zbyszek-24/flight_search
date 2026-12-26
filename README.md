@@ -56,3 +56,12 @@ origin-to-destination pairs. Fly4free and Flipo.pl are deal publishers rather
 than live fare search engines. Websites can change their pages, block
 automated browsers, or hide prices, so the displayed price list may be
 incomplete and should be checked on the source page.
+
+Each search with a visible price saves its lowest visible amount to
+`cheapest_flights.csv`; prices are converted to EUR using exchange rates fetched
+online when the search starts.
+The CSV contains the 200 lowest-priced search rows (or fewer if fewer searches
+show prices). Set `--output` to choose a different CSV path. Each URL opens the
+provider's search page, not a guaranteed direct booking link. Because prices
+are read from visible page text, a displayed price may not correspond to the
+exact route and dates in that search.
