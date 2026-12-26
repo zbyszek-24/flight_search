@@ -1,4 +1,5 @@
 import argparse
+import base64
 import json
 import unittest
 from contextlib import redirect_stdout
@@ -38,15 +39,15 @@ class InputTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(argparse.ArgumentTypeError):
                 parse_date_window(value)
 
-    def test_validates_and_normalizes_origin_codes(self):
-        self.assertEqual(parse_origins("pl, DE"), ["PL", "DE"])
-        for value in ("", "PL," * 31, "P", "POL"):
+    def test_validates_and_normalizes_origin_airport_codes(self):
+        self.assertEqual(parse_origins("ams, JFK"), ["AMS", "JFK"])
+        for value in ("", "AMS," * 31, "AM", "AMSS"):
             with self.subTest(value=value), self.assertRaises(argparse.ArgumentTypeError):
                 parse_origins(value)
 
-    def test_validates_and_normalizes_destination_codes(self):
-        self.assertEqual(parse_destinations("es, IT"), ["ES", "IT"])
-        for value in ("", "ES," * 31, "E", "ESP"):
+    def test_validates_and_normalizes_destination_airport_codes(self):
+        self.assertEqual(parse_destinations("eze, ROM"), ["EZE", "ROM"])
+        for value in ("", "EZE," * 31, "EZ", "EZEE"):
             with self.subTest(value=value), self.assertRaises(argparse.ArgumentTypeError):
                 parse_destinations(value)
 
@@ -54,8 +55,8 @@ class InputTests(unittest.TestCase):
 class SearchTests(unittest.TestCase):
     def test_generates_only_valid_round_trips_and_both_one_way_legs(self):
         searches = build_searches(
-            ["PL"],
-            ["DE"],
+            ["AMS"],
+            ["EZE"],
             parse_date_window("10.1.2026 - 11.1.2026"),
             parse_date_window("11.1.2026 - 12.1.2026"),
         )
@@ -75,40 +76,112 @@ class SearchTests(unittest.TestCase):
     def test_search_urls_include_anywhere_and_dates(self):
         skyscanner = Search(
             "Skyscanner",
-            "PL",
-            "DE",
+            "AMS",
+            "EZE",
             "round-trip",
             date(2026, 1, 10),
             date(2026, 1, 12),
         )
         self.assertIn(
-            "/PL/DE/2026-01-10/2026-01-12/",
+            "/AMS/EZE/2026-01-10/2026-01-12/",
             search_url(skyscanner),
         )
         kayak_inbound = Search(
             "Kayak",
-            "DE",
-            "PL",
+            "EZE",
+            "AMS",
             "inbound",
             date(2026, 1, 12),
         )
-        self.assertIn("/DE-PL/2026-01-12", search_url(kayak_inbound))
+        self.assertIn("/EZE-AMS/2026-01-12", search_url(kayak_inbound))
         google = Search(
             "Google Flights",
-            "PL",
-            "DE",
+            "AMS",
+            "EZE",
             "outbound",
             date(2026, 1, 10),
         )
         self.assertIn(
-            "Flights from PL to DE on 2026-01-10",
+            "Flights from AMS to EZE on 2026-01-10",
             unquote_plus(search_url(google)),
+        )
+
+    def test_builds_flipo_kayak_and_momondo_urls(self):
+        round_trip = Search(
+            "Flipo.pl",
+            "AMS",
+            "EZE",
+            "round-trip",
+            date(2026, 12, 27),
+            date(2026, 12, 28),
+        )
+        self.assertEqual(
+            search_url(round_trip),
+            "https://www.flipo.pl/pl/loty/"
+            "T:1,P:1000E_0_0,CDF:AAMS,CDT:AEZE,R:0,"
+            "DD:2026_12_27,DR:2026_12_28,LOAD/",
+        )
+        flipo_one_way = Search(
+            "Flipo.pl",
+            "AMS",
+            "EZE",
+            "outbound",
+            date(2026, 12, 27),
+        )
+        self.assertEqual(
+            search_url(flipo_one_way),
+            "https://www.flipo.pl/pl/loty/"
+            "T:2,P:1000E_0_0,CDF:AAMS,CDT:AEZE,R:0,"
+            "DD:2026_12_27,LOAD/",
+        )
+        one_way = Search(
+            "Momondo",
+            "AMS",
+            "EZE",
+            "outbound",
+            date(2026, 12, 27),
+        )
+        self.assertEqual(
+            search_url(one_way),
+            "https://www.momondo.com/flight-search/"
+            "AMS-EZE/2026-12-27?sort=bestflight_a",
+        )
+        kayak = Search(
+            "Kayak",
+            "AMS",
+            "EZE",
+            "round-trip",
+            date(2026, 12, 27),
+            date(2026, 12, 28),
+        )
+        self.assertEqual(
+            search_url(kayak),
+            "https://www.kayak.pl/flights/"
+            "AMS-EZE/2026-12-27/2026-12-28?sort=bestflight_a",
+        )
+
+    def test_builds_ita_matrix_search_payload(self):
+        ita = Search(
+            "ITA Matrix",
+            "AMS",
+            "EZE",
+            "round-trip",
+            date(2026, 12, 27),
+            date(2026, 12, 28),
+        )
+        url = search_url(ita)
+        query = json.loads(base64.urlsafe_b64decode(url.split("search=", 1)[1]))
+        self.assertEqual(query["type"], "round-trip")
+        self.assertEqual(query["slices"][0]["origin"], ["AMS"])
+        self.assertEqual(query["slices"][0]["dest"], ["EZE"])
+        self.assertEqual(
+            query["slices"][0]["dates"]["returnDate"], "2026-12-28"
         )
 
     def test_builds_cartesian_outbound_and_incoming_routes(self):
         searches = build_searches(
-            ["PL", "DE"],
-            ["ES", "IT"],
+            ["AMS", "JFK"],
+            ["EZE", "ROM"],
             parse_date_window("10.1.2026"),
             parse_date_window("15.1.2026"),
         )
@@ -122,8 +195,18 @@ class SearchTests(unittest.TestCase):
             for search in searches
             if search.kind == "inbound"
         ]
-        expected_outbound = {("PL", "ES"), ("PL", "IT"), ("DE", "ES"), ("DE", "IT")}
-        expected_inbound = {("ES", "PL"), ("IT", "PL"), ("ES", "DE"), ("IT", "DE")}
+        expected_outbound = {
+            ("AMS", "EZE"),
+            ("AMS", "ROM"),
+            ("JFK", "EZE"),
+            ("JFK", "ROM"),
+        }
+        expected_inbound = {
+            ("EZE", "AMS"),
+            ("ROM", "AMS"),
+            ("EZE", "JFK"),
+            ("ROM", "JFK"),
+        }
         self.assertEqual(set(outbound), expected_outbound)
         self.assertEqual(set(inbound), expected_inbound)
 
@@ -157,9 +240,9 @@ class SearchTests(unittest.TestCase):
             result = main(
                 [
                     "--origins",
-                    "PL",
+                    "AMS",
                     "--destinations",
-                    "DE",
+                    "EZE",
                     "--outbound",
                     "10.1.2026",
                     "--inbound",
@@ -170,8 +253,8 @@ class SearchTests(unittest.TestCase):
                 ]
             )
         self.assertEqual(result, 0)
-        self.assertIn("Search combinations: 15", output.getvalue())
-        self.assertIn("Estimated time: 30 sec", output.getvalue())
+        self.assertIn("Search combinations: 18", output.getvalue())
+        self.assertIn("Estimated time: 36 sec", output.getvalue())
 
 
 if __name__ == "__main__":
