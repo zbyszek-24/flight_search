@@ -1,6 +1,7 @@
 """Search flight websites for broad-destination fares."""
 
 import argparse
+import base64
 import json
 import re
 import time
@@ -11,7 +12,14 @@ from urllib.parse import quote_plus
 from urllib.request import urlopen
 
 
-PROVIDERS = ("Fly4free", "Flipo.pl", "Kayak", "Skyscanner", "Google Flights")
+PROVIDERS = (
+    "Flipo.pl",
+    "Kayak",
+    "Momondo",
+    "Skyscanner",
+    "Google Flights",
+    "ITA Matrix",
+)
 DATE_FORMAT = "%d.%m.%Y"
 EXCHANGE_RATE_URL = "https://open.er-api.com/v6/latest/EUR"
 PRICE_PATTERN = re.compile(
@@ -62,25 +70,25 @@ def parse_date_window(value: str) -> tuple[date, date]:
     return start, end
 
 
-def parse_country_codes(value: str) -> list[str]:
+def parse_airport_codes(value: str) -> list[str]:
     codes = [code.strip().upper() for code in value.split(",") if code.strip()]
     if not 1 <= len(codes) <= 30:
-        raise argparse.ArgumentTypeError("enter between 1 and 30 country codes")
-    if any(not re.fullmatch(r"[A-Z]{2}", code) for code in codes):
+        raise argparse.ArgumentTypeError("enter between 1 and 30 airport codes")
+    if any(not re.fullmatch(r"[A-Z]{3}", code) for code in codes):
         raise argparse.ArgumentTypeError(
-            "country codes must be two letters (for example PL)"
+            "airport codes must be three letters (for example AMS)"
         )
     if len(set(codes)) != len(codes):
-        raise argparse.ArgumentTypeError("country codes must not be repeated")
+        raise argparse.ArgumentTypeError("airport codes must not be repeated")
     return codes
 
 
 def parse_origins(value: str) -> list[str]:
-    return parse_country_codes(value)
+    return parse_airport_codes(value)
 
 
 def parse_destinations(value: str) -> list[str]:
-    return parse_country_codes(value)
+    return parse_airport_codes(value)
 
 
 def each_date(window: tuple[date, date]):
@@ -151,7 +159,21 @@ def search_url(search: Search) -> str:
         route = f"{source}-{destination.upper()}/{departure}"
         if returning:
             route += f"/{returning}"
-        return f"https://www.kayak.com/flights/{route}?sort=price_a"
+        return f"https://www.kayak.pl/flights/{route}?sort=bestflight_a"
+    if search.provider == "Momondo":
+        route = f"{source}-{destination.upper()}/{departure}"
+        if returning:
+            route += f"/{returning}"
+        return f"https://www.momondo.com/flight-search/{route}?sort=bestflight_a"
+    if search.provider == "Flipo.pl":
+        trip_type = "1" if returning else "2"
+        route = (
+            f"T:{trip_type},P:1000E_0_0,CDF:A{source},CDT:A{destination},"
+            f"R:0,DD:{departure.replace('-', '_')}"
+        )
+        if returning:
+            route += f",DR:{returning.replace('-', '_')}"
+        return f"https://www.flipo.pl/pl/loty/{route},LOAD/"
 
     direction = (
         f"from {search.origin} to {search.destination}"
@@ -163,8 +185,46 @@ def search_url(search: Search) -> str:
 
     if search.provider == "Google Flights":
         return "https://www.google.com/travel/flights?q=" + quote_plus(description)
-    site = "fly4free.com" if search.provider == "Fly4free" else "flipo.pl"
-    return f"https://www.{site}/?s={quote_plus(description)}"
+    if search.provider == "ITA Matrix":
+        dates = {
+            "searchDateType": "specific",
+            "departureDate": departure,
+            "departureDateType": "depart",
+            "departureDateModifier": "0",
+            "departureDatePreferredTimes": [],
+        }
+        if returning:
+            dates.update(
+                {
+                    "returnDate": returning,
+                    "returnDateType": "depart",
+                    "returnDateModifier": "0",
+                    "returnDatePreferredTimes": [],
+                }
+            )
+        query = {
+            "type": "round-trip" if returning else "one-way",
+            "slices": [
+                {
+                    "origin": [source],
+                    "dest": [destination],
+                    "dates": dates,
+                }
+            ],
+            "options": {
+                "cabin": "COACH",
+                "stops": "-1",
+                "extraStops": "2",
+                "allowAirportChanges": "true",
+                "showOnlyAvailable": "true",
+            },
+            "pax": {"adults": "1"},
+        }
+        encoded = base64.urlsafe_b64encode(
+            json.dumps(query, separators=(",", ":")).encode()
+        ).decode()
+        return f"https://matrix.itasoftware.com/flights?search={encoded}"
+    raise ValueError(f"Unsupported search provider: {search.provider}")
 
 
 def format_duration(seconds: float) -> str:
@@ -331,13 +391,13 @@ def main(argv: list[str] | None = None) -> int:
         "--origins",
         required=True,
         type=parse_origins,
-        help="1-30 comma-separated ISO country codes, for example PL,DE",
+        help="1-30 comma-separated three-letter airport codes, for example AMS,JFK",
     )
     parser.add_argument(
         "--destinations",
         required=True,
         type=parse_destinations,
-        help="1-30 comma-separated ISO country codes, for example ES,IT",
+        help="1-30 comma-separated three-letter airport codes, for example EZE,ROM",
     )
     parser.add_argument(
         "--outbound",
