@@ -22,6 +22,7 @@ Try a dry run before starting a search:
 ```sh
 python flight_search.py \
   --origins PL,DE \
+  --destinations ES,IT \
   --outbound "10.1.2026 - 12.1.2026" \
   --inbound "15.1.2026 - 17.1.2026" \
   --dry-run
@@ -43,12 +44,15 @@ Remove `--dry-run` to open the pages and print prices visible in their text:
 ```sh
 python flight_search.py \
   --origins PL \
+  --destinations ES \
   --outbound "10.1.2026 - 12.1.2026" \
   --inbound "15.1.2026 - 17.1.2026"
 ```
 
-Each country code is used as an origin for broad “anywhere” searches; inbound
-one-way searches reverse that direction. Fly4free and Flipo.pl are deal
-publishers rather than live fare search engines. Websites can change their
-pages, block automated browsers, or hide prices, so the displayed price list
-may be incomplete and should be checked on the source page.
+Origins and destinations are each lists of comma-separated country codes.
+Outbound searches use every origin-to-destination pair, while inbound one-way
+searches reverse every pair (destination-to-origin). Round-trip searches use
+origin-to-destination pairs. Fly4free and Flipo.pl are deal publishers rather
+than live fare search engines. Websites can change their pages, block
+automated browsers, or hide prices, so the displayed price list may be
+incomplete and should be checked on the source page.
