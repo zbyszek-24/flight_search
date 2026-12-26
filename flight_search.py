@@ -1,19 +1,32 @@
 """Search flight websites for broad-destination fares."""
 
 import argparse
+import json
 import re
 import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from decimal import Decimal, InvalidOperation
 from urllib.parse import quote_plus
+from urllib.request import urlopen
 
 
 PROVIDERS = ("Fly4free", "Flipo.pl", "Kayak", "Skyscanner", "Google Flights")
 DATE_FORMAT = "%d.%m.%Y"
+EXCHANGE_RATE_URL = "https://open.er-api.com/v6/latest/EUR"
 PRICE_PATTERN = re.compile(
     r"(?:€|£|\$|PLN|EUR|GBP|USD)\s*[\d][\d\s.,]*"
     r"|[\d][\d\s.,]*\s*(?:€|£|\$|PLN|EUR|GBP|USD)",
     re.IGNORECASE,
+)
+CSV_COLUMNS = (
+    "price",
+    "origin",
+    "destination",
+    "date of departure",
+    "date of return",
+    "ticket type",
+    "url",
 )
 
 
@@ -176,7 +189,68 @@ def extract_prices(text: str) -> list[str]:
     )
 
 
-def scrape(searches: list[Search], timeout: float) -> None:
+def fetch_eur_rates() -> dict[str, float]:
+    """Fetch live exchange rates expressed as units of currency per EUR."""
+    with urlopen(EXCHANGE_RATE_URL, timeout=15) as response:
+        data = json.load(response)
+    if not isinstance(data, dict):
+        raise ValueError("The exchange-rate service returned invalid data.")
+    if data.get("result") != "success" or data.get("base_code") != "EUR":
+        raise ValueError("The exchange-rate service did not return EUR-based rates.")
+    rates = data.get("rates")
+    if not isinstance(rates, dict):
+        raise ValueError("The exchange-rate service returned invalid rates.")
+    return rates
+
+
+def price_in_eur(price: str, rates: dict[str, float]) -> float | None:
+    """Convert one extracted price to EUR, or return None if it cannot be parsed."""
+    currency_pattern = r"(?:PLN|EUR|GBP|USD|€|£|\$)"
+    match = re.fullmatch(
+        rf"\s*(?:(?P<prefix>{currency_pattern})\s*(?P<before>[\d][\d\s.,]*)"
+        rf"|(?P<after>[\d][\d\s.,]*)\s*(?P<suffix>{currency_pattern}))\s*",
+        price,
+        re.IGNORECASE,
+    )
+    if not match:
+        return None
+
+    currency = (match.group("prefix") or match.group("suffix")).upper()
+    currency = {"€": "EUR", "£": "GBP", "$": "USD"}.get(currency, currency)
+    amount_text = (match.group("before") or match.group("after")).replace(" ", "")
+    if "," in amount_text and "." in amount_text:
+        decimal_separator = max(",", ".", key=amount_text.rfind)
+        grouping_separator = "," if decimal_separator == "." else "."
+        amount_text = amount_text.replace(grouping_separator, "")
+        amount_text = amount_text.replace(decimal_separator, ".")
+    elif "," in amount_text or "." in amount_text:
+        separator = "," if "," in amount_text else "."
+        whole, fraction = amount_text.rsplit(separator, 1)
+        if len(fraction) in (1, 2):
+            amount_text = whole.replace(",", "").replace(".", "") + "." + fraction
+        else:
+            amount_text = amount_text.replace(",", "").replace(".", "")
+
+    try:
+        amount = Decimal(amount_text)
+    except InvalidOperation:
+        return None
+    if currency not in rates:
+        raise ValueError(f"No live EUR exchange rate is available for {currency}.")
+    try:
+        rate = Decimal(str(rates[currency]))
+    except (InvalidOperation, TypeError, ValueError) as error:
+        raise ValueError(f"Invalid EUR exchange rate for {currency}.") from error
+    if not rate.is_finite() or rate <= 0:
+        raise ValueError(f"Invalid EUR exchange rate for {currency}.")
+    return round(float(amount / rate), 2)
+
+
+def scrape(
+    searches: list[Search],
+    timeout: float,
+    rates: dict[str, float],
+) -> list[dict[str, str | float]]:
     from selenium import webdriver
     from selenium.common.exceptions import TimeoutException, WebDriverException
     from selenium.webdriver.chrome.options import Options
@@ -189,6 +263,7 @@ def scrape(searches: list[Search], timeout: float) -> None:
     options.add_argument("--no-sandbox")
     options.add_argument("--disable-dev-shm-usage")
     driver = webdriver.Chrome(options=options)
+    results = []
     try:
         for index, search in enumerate(searches, start=1):
             url = search_url(search)
@@ -200,8 +275,33 @@ def scrape(searches: list[Search], timeout: float) -> None:
                 )
                 text = driver.find_element(By.TAG_NAME, "body").text
                 prices = extract_prices(text)
-                if prices:
-                    print("  Prices shown: " + ", ".join(prices[:10]))
+                euro_prices = [
+                    converted
+                    for price in prices
+                    if (converted := price_in_eur(price, rates)) is not None
+                ]
+                if euro_prices:
+                    price = min(euro_prices)
+                    results.append(
+                        {
+                            "price": price,
+                            "origin": search.origin,
+                            "destination": search.destination,
+                            "date of departure": search.departure.isoformat(),
+                            "date of return": (
+                                search.return_date.isoformat()
+                                if search.return_date
+                                else ""
+                            ),
+                            "ticket type": (
+                                "round trip"
+                                if search.kind == "round-trip"
+                                else "one way"
+                            ),
+                            "url": url,
+                        }
+                    )
+                    print(f"  Cheapest visible price: €{price:.2f}")
                 else:
                     print("  No visible prices found.")
             except (TimeoutException, WebDriverException) as error:
@@ -209,6 +309,18 @@ def scrape(searches: list[Search], timeout: float) -> None:
             time.sleep(1)
     finally:
         driver.quit()
+    return results
+
+
+def save_cheapest_results(
+    results: list[dict[str, str | float]], output: str
+) -> int:
+    import pandas as pd
+
+    dataframe = pd.DataFrame(results, columns=CSV_COLUMNS)
+    cheapest = dataframe.sort_values("price", kind="stable").head(200)
+    cheapest.to_csv(output, index=False)
+    return len(cheapest)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -253,6 +365,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--timeout", type=float, default=15, help="page load wait limit in seconds"
     )
+    parser.add_argument(
+        "--output",
+        default="cheapest_flights.csv",
+        help="CSV path for the 200 cheapest results (default: cheapest_flights.csv)",
+    )
     args = parser.parse_args(argv)
     if args.seconds_per_search <= 0:
         parser.error("--seconds-per-search must be greater than zero")
@@ -273,7 +390,14 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Estimated time: {format_duration(estimate)}")
     if args.dry_run:
         return 0
-    scrape(searches, args.timeout)
+    try:
+        rates = fetch_eur_rates()
+    except (OSError, ValueError) as error:
+        parser.error(f"could not fetch current EUR exchange rates: {error}")
+    print("Fetched current EUR exchange rates.")
+    results = scrape(searches, args.timeout, rates)
+    saved = save_cheapest_results(results, args.output)
+    print(f"Saved {saved} cheapest results to {args.output}")
     return 0
 
 
