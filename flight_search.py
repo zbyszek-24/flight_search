@@ -8,6 +8,7 @@ import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
+from typing import Callable
 from urllib.parse import quote_plus
 from urllib.request import urlopen
 
@@ -36,6 +37,8 @@ CSV_COLUMNS = (
     "ticket type",
     "url",
 )
+PRICE_WAIT_SECONDS = 7
+PRICE_POLL_INTERVAL = 0.5
 
 
 @dataclass(frozen=True)
@@ -249,6 +252,21 @@ def extract_prices(text: str) -> list[str]:
     )
 
 
+def wait_for_prices(
+    get_text: Callable[[], str], timeout: float = PRICE_WAIT_SECONDS
+) -> list[str]:
+    """Poll page text for prices until one appears or the timeout expires."""
+    deadline = time.monotonic() + timeout
+    while True:
+        prices = extract_prices(get_text())
+        if prices:
+            return prices
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return []
+        time.sleep(min(PRICE_POLL_INTERVAL, remaining))
+
+
 def fetch_eur_rates() -> dict[str, float]:
     """Fetch live exchange rates expressed as units of currency per EUR."""
     with urlopen(EXCHANGE_RATE_URL, timeout=15) as response:
@@ -335,6 +353,10 @@ def scrape(
                 )
                 text = driver.find_element(By.TAG_NAME, "body").text
                 prices = extract_prices(text)
+                if not prices:
+                    prices = wait_for_prices(
+                        lambda: driver.find_element(By.TAG_NAME, "body").text
+                    )
                 euro_prices = [
                     converted
                     for price in prices

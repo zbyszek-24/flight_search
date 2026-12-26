@@ -5,7 +5,7 @@ import unittest
 from contextlib import redirect_stdout
 from datetime import date
 from io import BytesIO, StringIO
-from unittest.mock import patch
+from unittest.mock import call, patch
 from urllib.parse import unquote_plus
 
 from flight_search import (
@@ -20,6 +20,7 @@ from flight_search import (
     parse_origins,
     price_in_eur,
     search_url,
+    wait_for_prices,
 )
 
 
@@ -215,6 +216,25 @@ class SearchTests(unittest.TestCase):
             extract_prices("From € 120 to PLN 450.00, then € 120"),
             ["€ 120", "PLN 450.00"],
         )
+
+    def test_waits_for_prices_and_returns_as_soon_as_they_appear(self):
+        page_text = iter(("", "", "From € 120"))
+        with (
+            patch("flight_search.time.monotonic", side_effect=(0, 0, 0.5)),
+            patch("flight_search.time.sleep") as sleep,
+        ):
+            prices = wait_for_prices(lambda: next(page_text))
+        self.assertEqual(prices, ["€ 120"])
+        self.assertEqual(sleep.call_args_list, [call(0.5), call(0.5)])
+
+    def test_stops_waiting_after_timeout_when_no_prices_appear(self):
+        with (
+            patch("flight_search.time.monotonic", side_effect=(0, 0, 7)),
+            patch("flight_search.time.sleep") as sleep,
+        ):
+            prices = wait_for_prices(lambda: "")
+        self.assertEqual(prices, [])
+        sleep.assert_called_once_with(0.5)
 
     def test_converts_prices_to_eur_with_live_rate_table(self):
         rates = {"EUR": 1, "USD": 1.2, "GBP": 0.8, "PLN": 4.0}

@@ -55,6 +55,8 @@ searches reverse every pair (destination-to-origin). Round-trip searches use
 origin-to-destination pairs. Websites can change their pages, block
 automated browsers, or hide prices, so the displayed price list may be
 incomplete and should be checked on the source page.
+If a page initially has no visible prices, the tool checks for up to seven
+seconds before moving on to the next search.
 
 Each search with a visible price saves its lowest visible amount to
 `cheapest_flights.csv`; prices are converted to EUR using exchange rates fetched
