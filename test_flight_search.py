@@ -12,6 +12,7 @@ from flight_search import (
     extract_prices,
     main,
     parse_date_window,
+    parse_destinations,
     parse_origins,
     search_url,
 )
@@ -39,11 +40,18 @@ class InputTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(argparse.ArgumentTypeError):
                 parse_origins(value)
 
+    def test_validates_and_normalizes_destination_codes(self):
+        self.assertEqual(parse_destinations("es, IT"), ["ES", "IT"])
+        for value in ("", "ES," * 31, "E", "ESP"):
+            with self.subTest(value=value), self.assertRaises(argparse.ArgumentTypeError):
+                parse_destinations(value)
+
 
 class SearchTests(unittest.TestCase):
     def test_generates_only_valid_round_trips_and_both_one_way_legs(self):
         searches = build_searches(
             ["PL"],
+            ["DE"],
             parse_date_window("10.1.2026 - 11.1.2026"),
             parse_date_window("11.1.2026 - 12.1.2026"),
         )
@@ -62,19 +70,58 @@ class SearchTests(unittest.TestCase):
 
     def test_search_urls_include_anywhere_and_dates(self):
         skyscanner = Search(
-            "Skyscanner", "PL", "round-trip", date(2026, 1, 10), date(2026, 1, 12)
+            "Skyscanner",
+            "PL",
+            "DE",
+            "round-trip",
+            date(2026, 1, 10),
+            date(2026, 1, 12),
         )
         self.assertIn(
-            "/PL/anywhere/2026-01-10/2026-01-12/",
+            "/PL/DE/2026-01-10/2026-01-12/",
             search_url(skyscanner),
         )
-        kayak_inbound = Search("Kayak", "PL", "inbound", date(2026, 1, 12))
-        self.assertIn("/ANY-PL/2026-01-12", search_url(kayak_inbound))
-        google = Search("Google Flights", "PL", "outbound", date(2026, 1, 10))
+        kayak_inbound = Search(
+            "Kayak",
+            "DE",
+            "PL",
+            "inbound",
+            date(2026, 1, 12),
+        )
+        self.assertIn("/DE-PL/2026-01-12", search_url(kayak_inbound))
+        google = Search(
+            "Google Flights",
+            "PL",
+            "DE",
+            "outbound",
+            date(2026, 1, 10),
+        )
         self.assertIn(
-            "Flights from PL to anywhere on 2026-01-10",
+            "Flights from PL to DE on 2026-01-10",
             unquote_plus(search_url(google)),
         )
+
+    def test_builds_cartesian_outbound_and_incoming_routes(self):
+        searches = build_searches(
+            ["PL", "DE"],
+            ["ES", "IT"],
+            parse_date_window("10.1.2026"),
+            parse_date_window("15.1.2026"),
+        )
+        outbound = [
+            (search.origin, search.destination)
+            for search in searches
+            if search.kind == "outbound"
+        ]
+        inbound = [
+            (search.origin, search.destination)
+            for search in searches
+            if search.kind == "inbound"
+        ]
+        expected_outbound = {("PL", "ES"), ("PL", "IT"), ("DE", "ES"), ("DE", "IT")}
+        expected_inbound = {("ES", "PL"), ("IT", "PL"), ("ES", "DE"), ("IT", "DE")}
+        self.assertEqual(set(outbound), expected_outbound)
+        self.assertEqual(set(inbound), expected_inbound)
 
     def test_extracts_visible_currency_prices_without_duplicates(self):
         self.assertEqual(
@@ -89,6 +136,8 @@ class SearchTests(unittest.TestCase):
                 [
                     "--origins",
                     "PL",
+                    "--destinations",
+                    "DE",
                     "--outbound",
                     "10.1.2026",
                     "--inbound",

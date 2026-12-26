@@ -21,6 +21,7 @@ PRICE_PATTERN = re.compile(
 class Search:
     provider: str
     origin: str
+    destination: str
     kind: str
     departure: date
     return_date: date | None = None
@@ -48,17 +49,25 @@ def parse_date_window(value: str) -> tuple[date, date]:
     return start, end
 
 
-def parse_origins(value: str) -> list[str]:
-    origins = [code.strip().upper() for code in value.split(",") if code.strip()]
-    if not 1 <= len(origins) <= 30:
+def parse_country_codes(value: str) -> list[str]:
+    codes = [code.strip().upper() for code in value.split(",") if code.strip()]
+    if not 1 <= len(codes) <= 30:
         raise argparse.ArgumentTypeError("enter between 1 and 30 country codes")
-    if any(not re.fullmatch(r"[A-Z]{2}", code) for code in origins):
+    if any(not re.fullmatch(r"[A-Z]{2}", code) for code in codes):
         raise argparse.ArgumentTypeError(
             "country codes must be two letters (for example PL)"
         )
-    if len(set(origins)) != len(origins):
+    if len(set(codes)) != len(codes):
         raise argparse.ArgumentTypeError("country codes must not be repeated")
-    return origins
+    return codes
+
+
+def parse_origins(value: str) -> list[str]:
+    return parse_country_codes(value)
+
+
+def parse_destinations(value: str) -> list[str]:
+    return parse_country_codes(value)
 
 
 def each_date(window: tuple[date, date]):
@@ -70,6 +79,7 @@ def each_date(window: tuple[date, date]):
 
 def build_searches(
     origins: list[str],
+    destinations: list[str],
     outbound: tuple[date, date],
     inbound: tuple[date, date],
     providers: tuple[str, ...] = PROVIDERS,
@@ -79,29 +89,42 @@ def build_searches(
     inbound_dates = list(each_date(inbound))
     searches = []
     for origin in origins:
-        for provider in providers:
-            for depart in outbound_dates:
-                searches.append(Search(provider, origin, "outbound", depart))
-            for arrive in inbound_dates:
-                searches.append(Search(provider, origin, "inbound", arrive))
-            for depart in outbound_dates:
+        for destination in destinations:
+            for provider in providers:
+                for depart in outbound_dates:
+                    searches.append(
+                        Search(provider, origin, destination, "outbound", depart)
+                    )
                 for arrive in inbound_dates:
-                    if arrive >= depart:
-                        searches.append(
-                            Search(provider, origin, "round-trip", depart, arrive)
+                    searches.append(
+                        Search(
+                            provider,
+                            destination,
+                            origin,
+                            "inbound",
+                            arrive,
                         )
+                    )
+                for depart in outbound_dates:
+                    for arrive in inbound_dates:
+                        if arrive >= depart:
+                            searches.append(
+                                Search(
+                                    provider,
+                                    origin,
+                                    destination,
+                                    "round-trip",
+                                    depart,
+                                    arrive,
+                                )
+                            )
     return searches
 
 
 def search_url(search: Search) -> str:
     departure = search.departure.isoformat()
     returning = search.return_date.isoformat() if search.return_date else None
-    if search.kind == "outbound":
-        source, destination = search.origin, "anywhere"
-    elif search.kind == "inbound":
-        source, destination = "anywhere", search.origin
-    else:
-        source, destination = search.origin, "anywhere"
+    source, destination = search.origin, search.destination
 
     if search.provider == "Skyscanner":
         route = f"{source}/{destination}/{departure}"
@@ -112,16 +135,13 @@ def search_url(search: Search) -> str:
             "?adultsv2=1&cabinclass=economy"
         )
     if search.provider == "Kayak":
-        source = "ANY" if source == "anywhere" else source
         route = f"{source}-{destination.upper()}/{departure}"
         if returning:
             route += f"/{returning}"
         return f"https://www.kayak.com/flights/{route}?sort=price_a"
 
     direction = (
-        f"from {search.origin} to anywhere"
-        if search.kind != "inbound"
-        else f"from anywhere to {search.origin}"
+        f"from {search.origin} to {search.destination}"
     )
     if returning:
         description = f"Flights {direction} departing {departure} returning {returning}"
@@ -202,6 +222,12 @@ def main(argv: list[str] | None = None) -> int:
         help="1-30 comma-separated ISO country codes, for example PL,DE",
     )
     parser.add_argument(
+        "--destinations",
+        required=True,
+        type=parse_destinations,
+        help="1-30 comma-separated ISO country codes, for example ES,IT",
+    )
+    parser.add_argument(
         "--outbound",
         required=True,
         type=parse_date_window,
@@ -233,9 +259,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.timeout <= 0:
         parser.error("--timeout must be greater than zero")
 
-    searches = build_searches(args.origins, args.outbound, args.inbound)
+    searches = build_searches(
+        args.origins,
+        args.destinations,
+        args.outbound,
+        args.inbound,
+    )
     estimate = len(searches) * args.seconds_per_search
     print(f"Origins: {len(args.origins)}")
+    print(f"Destinations: {len(args.destinations)}")
     print(f"Websites: {len(PROVIDERS)}")
     print(f"Search combinations: {len(searches)}")
     print(f"Estimated time: {format_duration(estimate)}")
