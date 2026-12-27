@@ -1,3 +1,5 @@
+This is code that is AI-generated (copilot) , and tested by a human. It is a utility project which has a high chance of errors and/or not working on other devices.
+
 # Flight Search
 
 A small Python command-line tool that checks flight searches from one or more
