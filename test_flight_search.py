@@ -5,11 +5,12 @@ import unittest
 from contextlib import redirect_stdout
 from datetime import date
 from io import BytesIO, StringIO
-from unittest.mock import call, patch
+from unittest.mock import Mock, call, patch
 from urllib.parse import unquote_plus
 
 from flight_search import (
     PROVIDERS,
+    PRICE_SELECTORS,
     Search,
     build_searches,
     extract_prices,
@@ -20,6 +21,7 @@ from flight_search import (
     parse_origins,
     price_in_eur,
     search_url,
+    visible_price_text,
     wait_for_prices,
 )
 
@@ -215,6 +217,48 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(
             extract_prices("From € 120 to PLN 450.00, then € 120"),
             ["€ 120", "PLN 450.00"],
+        )
+
+    def test_extracts_polish_zloty_prices(self):
+        self.assertEqual(extract_prices("1 234,50 zł"), ["1 234,50 zł"])
+        self.assertEqual(
+            price_in_eur("1 234,50 zł", {"PLN": 4.0}),
+            308.62,
+        )
+
+    def test_reads_site_price_selectors_and_skips_hidden_elements(self):
+        driver = Mock()
+        visible = Mock(text="1 200 zł")
+        visible.is_displayed.return_value = True
+        hidden = Mock(text="€ 999")
+        hidden.is_displayed.return_value = False
+        driver.find_elements.return_value = [visible, hidden]
+        driver.find_element.return_value = Mock(text="")
+
+        class By:
+            CSS_SELECTOR = "css selector"
+            TAG_NAME = "tag name"
+
+        text = visible_price_text(driver, "Flipo.pl", By)
+        self.assertEqual(extract_prices(text), ["1 200 zł"])
+        driver.find_elements.assert_called_once_with(
+            By.CSS_SELECTOR, "div.fly-search-price-info-wrapp div"
+        )
+        self.assertEqual(
+            PRICE_SELECTORS["Kayak"],
+            ("div.e2GB-price-text",),
+        )
+        self.assertEqual(
+            PRICE_SELECTORS["Momondo"],
+            ("div.e2GB-price-text",),
+        )
+        self.assertEqual(
+            PRICE_SELECTORS["Google Flights"],
+            ("div.YMlIz.FpEdX.jLMuyc span",),
+        )
+        self.assertEqual(
+            PRICE_SELECTORS["ITA Matrix"],
+            ("td.mat-column-price span.mdc-button__label",),
         )
 
     def test_waits_for_prices_and_returns_as_soon_as_they_appear(self):
