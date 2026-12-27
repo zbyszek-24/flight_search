@@ -24,10 +24,17 @@ PROVIDERS = (
 DATE_FORMAT = "%d.%m.%Y"
 EXCHANGE_RATE_URL = "https://open.er-api.com/v6/latest/EUR"
 PRICE_PATTERN = re.compile(
-    r"(?:€|£|\$|PLN|EUR|GBP|USD)\s*[\d][\d\s.,]*"
-    r"|[\d][\d\s.,]*\s*(?:€|£|\$|PLN|EUR|GBP|USD)",
+    r"(?:€|£|\$|zł|PLN|EUR|GBP|USD)\s*[\d][\d\s.,]*"
+    r"|[\d][\d\s.,]*\s*(?:€|£|\$|zł|PLN|EUR|GBP|USD)",
     re.IGNORECASE,
 )
+PRICE_SELECTORS = {
+    "Flipo.pl": ("div.fly-search-price-info-wrapp div",),
+    "Kayak": ("div.e2GB-price-text",),
+    "Momondo": ("div.e2GB-price-text",),
+    "Google Flights": ("div.YMlIz.FpEdX.jLMuyc span",),
+    "ITA Matrix": ("td.mat-column-price span.mdc-button__label",),
+}
 CSV_COLUMNS = (
     "price",
     "origin",
@@ -252,6 +259,17 @@ def extract_prices(text: str) -> list[str]:
     )
 
 
+def visible_price_text(driver, provider: str, by) -> str:
+    """Read provider-specific visible price elements and retain the page fallback."""
+    texts = []
+    for selector in PRICE_SELECTORS.get(provider, ()):
+        for element in driver.find_elements(by.CSS_SELECTOR, selector):
+            if element.is_displayed() and element.text:
+                texts.append(element.text)
+    texts.append(driver.find_element(by.TAG_NAME, "body").text)
+    return "\n".join(texts)
+
+
 def wait_for_prices(
     get_text: Callable[[], str], timeout: float = PRICE_WAIT_SECONDS
 ) -> list[str]:
@@ -283,7 +301,7 @@ def fetch_eur_rates() -> dict[str, float]:
 
 def price_in_eur(price: str, rates: dict[str, float]) -> float | None:
     """Convert one extracted price to EUR, or return None if it cannot be parsed."""
-    currency_pattern = r"(?:PLN|EUR|GBP|USD|€|£|\$)"
+    currency_pattern = r"(?:PLN|EUR|GBP|USD|€|£|\$|zł)"
     match = re.fullmatch(
         rf"\s*(?:(?P<prefix>{currency_pattern})\s*(?P<before>[\d][\d\s.,]*)"
         rf"|(?P<after>[\d][\d\s.,]*)\s*(?P<suffix>{currency_pattern}))\s*",
@@ -294,7 +312,9 @@ def price_in_eur(price: str, rates: dict[str, float]) -> float | None:
         return None
 
     currency = (match.group("prefix") or match.group("suffix")).upper()
-    currency = {"€": "EUR", "£": "GBP", "$": "USD"}.get(currency, currency)
+    currency = {"€": "EUR", "£": "GBP", "$": "USD", "ZŁ": "PLN"}.get(
+        currency, currency
+    )
     amount_text = (match.group("before") or match.group("after")).replace(" ", "")
     if "," in amount_text and "." in amount_text:
         decimal_separator = max(",", ".", key=amount_text.rfind)
@@ -351,11 +371,11 @@ def scrape(
                 WebDriverWait(driver, timeout).until(
                     conditions.presence_of_element_located((By.TAG_NAME, "body"))
                 )
-                text = driver.find_element(By.TAG_NAME, "body").text
+                text = visible_price_text(driver, search.provider, By)
                 prices = extract_prices(text)
                 if not prices:
                     prices = wait_for_prices(
-                        lambda: driver.find_element(By.TAG_NAME, "body").text
+                        lambda: visible_price_text(driver, search.provider, By)
                     )
                 euro_prices = [
                     converted
